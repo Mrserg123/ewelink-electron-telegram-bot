@@ -154,6 +154,19 @@ async function setDeviceStatus(deviceId, params) {
   }
 }
 
+const SINGLE_CHANNEL_UIIDS = [1, 6, 14, 77, 1009];
+
+function isMultiChannelDevice(device) {
+  if (!device || !device.params) return false;
+  const uiid = device.extra?.uiid || device.uiid;
+  const isSupportChannelSplit = device.isSupportChannelSplit;
+
+  return Array.isArray(device.params.switches) &&
+         device.params.switches.length > 1 &&
+         !SINGLE_CHANNEL_UIIDS.includes(uiid) &&
+         isSupportChannelSplit !== false;
+}
+
 function formatDeviceLine(device, index) {
   const name = device.name || device.deviceid;
   const online = device.online ? "🟢" : "🔴";
@@ -161,15 +174,16 @@ function formatDeviceLine(device, index) {
 
   if (device.params) {
     const p = device.params;
+    const isMulti = isMultiChannelDevice(device);
 
     // Single channel switch / plug
-    if (typeof p.switch !== "undefined" || (Array.isArray(p.switches) && p.switches.length === 1)) {
-      const swState = typeof p.switch !== "undefined" ? p.switch : p.switches[0].switch;
+    if (!isMulti) {
+      const swState = typeof p.switch !== "undefined" ? p.switch : (Array.isArray(p.switches) ? p.switches[0]?.switch : "off");
       const power = swState === "on" ? "⚡ ON" : "💤 OFF";
       statusLines.push(`  ${power}`);
     } 
     // Multi-channel switch (2, 3, 4 channels)
-    else if (Array.isArray(p.switches) && p.switches.length > 1) {
+    else {
       const channels = p.switches.map((s) => {
         const chName = `Ch ${s.outlet + 1}`;
         const chState = s.switch === "on" ? "⚡ ON" : "💤 OFF";
@@ -177,11 +191,6 @@ function formatDeviceLine(device, index) {
       });
       statusLines.push(`  ${channels.join(" | ")}`);
     } 
-    // Generic state
-    else if (typeof p.state !== "undefined") {
-      const power = p.state === "on" ? "⚡ ON" : "💤 OFF";
-      statusLines.push(`  ${power}`);
-    }
 
     // Include power W if present
     if (typeof p.power !== "undefined") {
@@ -312,7 +321,7 @@ bot.command('devices', async (ctx) => {
   const { devices, error, msg } = await fetchDevices();
 
   if (error !== 0) {
-    return ctx.replyWithMarkdown(`❌ *eWeLink API Error:* ${msg || "Unknown error"}\n\Please check your login status or re-authenticate in the desktop application.`);
+    return ctx.replyWithMarkdown(`❌ *eWeLink API Error:* ${msg || "Unknown error"}\n\nPlease check your login status or re-authenticate in the desktop application.`);
   }
 
   if (devices.length === 0) {
@@ -325,11 +334,11 @@ bot.command('devices', async (ctx) => {
     .filter((device) => device.online)
     .forEach((device) => {
       const name = device.name || device.deviceid;
-      const p = device.params;
+      const isMulti = isMultiChannelDevice(device);
 
-      if (Array.isArray(p.switches) && p.switches.length > 1) {
+      if (isMulti) {
         // Multi-channel device (2+ channels): Create row per channel
-        p.switches.forEach((ch) => {
+        device.params.switches.forEach((ch) => {
           const chNum = ch.outlet + 1;
           inlineKeyboard.push([
             { text: `⚡ ${name} (Ch ${chNum}) ON`, callback_data: `on_${device.deviceid}_${ch.outlet}` },
@@ -337,7 +346,7 @@ bot.command('devices', async (ctx) => {
           ]);
         });
       } else {
-        // Single-channel device (or 1-element switches array)
+        // Single-channel device
         inlineKeyboard.push([
           { text: `⚡ ${name} ON`, callback_data: `on_${device.deviceid}` },
           { text: `💤 ${name} OFF`, callback_data: `off_${device.deviceid}` },
