@@ -117,22 +117,25 @@ async function fetchDevices() {
     const response = await ewelinkRequest("GET", "/v2/device/thing?num=0");
 
     if (response.error === 0 && response.data && response.data.thingList) {
-      return response.data.thingList
-        .filter((item) => item.itemType === 1 || item.itemType === 2)
+      const devices = response.data.thingList
         .map((item) => item.itemData)
         .filter((device) => {
-          if (!device.params) return false;
-          return typeof device.params.switch !== "undefined" || 
-                 typeof device.params.switches !== "undefined" ||
-                 typeof device.params.state !== "undefined";
+          if (!device || !device.params) return false;
+          const p = device.params;
+          // Filter ONLY switchable devices (Single-channel, Multi-channel, or State)
+          return typeof p.switch !== "undefined" || 
+                 (Array.isArray(p.switches) && p.switches.length > 0) || 
+                 typeof p.state !== "undefined";
         });
+      return { devices, error: 0, msg: null };
     }
 
+    const errorMsg = response.msg || `API error code: ${response.error}`;
     sendLog("warn", `fetchDevices API error: ${JSON.stringify(response)}`);
-    return [];
+    return { devices: [], error: response.error || -1, msg: errorMsg };
   } catch (err) {
     sendLog("error", `fetchDevices failed: ${err.message}`);
-    return [];
+    return { devices: [], error: -1, msg: err.message };
   }
 }
 
@@ -154,18 +157,39 @@ async function setDeviceStatus(deviceId, params) {
 function formatDeviceLine(device, index) {
   const name = device.name || device.deviceid;
   const online = device.online ? "🟢" : "🔴";
-  let power = "";
+  let statusLines = [];
+
   if (device.params) {
-    if (typeof device.params.switch !== "undefined") {
-      power = device.params.switch === "on" ? "⚡ ON" : "💤 OFF";
-    } else if (typeof device.params.switches !== "undefined") {
-      const anyOn = device.params.switches.some(s => s.switch === "on");
-      power = anyOn ? "⚡ ON" : "💤 OFF";
-    } else if (typeof device.params.state !== "undefined") {
-      power = device.params.state === "on" ? "⚡ ON" : "💤 OFF";
+    const p = device.params;
+
+    // Single channel switch / plug
+    if (typeof p.switch !== "undefined") {
+      const power = p.switch === "on" ? "⚡ ON" : "💤 OFF";
+      statusLines.push(`  ${power}`);
+    } 
+    // Multi-channel switch (2, 3, 4 channels)
+    else if (Array.isArray(p.switches) && p.switches.length > 0) {
+      const channels = p.switches.map((s, chIdx) => {
+        const chName = `Ch ${s.outlet + 1}`;
+        const chState = s.switch === "on" ? "⚡ ON" : "💤 OFF";
+        return `${chName}: ${chState}`;
+      });
+      statusLines.push(`  ${channels.join(" | ")}`);
+    } 
+    // Generic state
+    else if (typeof p.state !== "undefined") {
+      const power = p.state === "on" ? "⚡ ON" : "💤 OFF";
+      statusLines.push(`  ${power}`);
+    }
+
+    // Include power W if present
+    if (typeof p.power !== "undefined") {
+      statusLines.push(`  🔌 Power: ${(parseFloat(p.power) / 100).toFixed(1)}W`);
     }
   }
-  return `${index + 1}. ${online} *${name}*  ${power}\n\`${device.deviceid}\``;
+
+  const statusText = statusLines.join("\n");
+  return `${index + 1}. ${online} *${name}*\n\`${device.deviceid}\`${statusText ? `\n${statusText}` : ""}`;
 }
 
 function getPowerHistoryKwh(params) {
@@ -255,8 +279,8 @@ bot.command('start', async (ctx) => {
     "",
     "📋 *Commands:*",
     "/devices — List all devices",
-    "/on `deviceId` — Turn on a device",
-    "/off `deviceId` — Turn off a device",
+    "/on `deviceId` [outlet] — Turn on a device (or channel 1..4)",
+    "/off `deviceId` [outlet] — Turn off a device (or channel 1..4)",
     "/status — Quick status of all devices",
     "/energy — Power monitoring report",
     "/help — Show this message",
@@ -270,8 +294,8 @@ bot.command('help', async (ctx) => {
     "📋 *Available Commands:*",
     "",
     "/devices — List all devices with status",
-    "/on `deviceId` — Turn on a device",
-    "/off `deviceId` — Turn off a device",
+    "/on `deviceId` [outlet] — Turn on a device (or channel 1..4)",
+    "/off `deviceId` [outlet] — Turn off a device (or channel 1..4)",
     "/status — Quick overview of all devices",
     "/energy — Power monitoring report",
     "/help — Show this message",
@@ -284,25 +308,45 @@ bot.command('devices', async (ctx) => {
   sendLog("info", `/devices from ${ctx.from.username || ctx.from.id}`);
   await ctx.reply("⏳ Fetching devices...");
 
-  const devices = await fetchDevices();
-  if (devices.length === 0) {
-    return ctx.reply("No devices found.");
+  const { devices, error, msg } = await fetchDevices();
+
+  if (error !== 0) {
+    return ctx.replyWithMarkdown(`❌ *eWeLink API Error:* ${msg || "Unknown error"}\n\nPlease check your login status or re-authenticate in the desktop application.`);
   }
 
-  // Build inline keyboard (only for online devices)
-  const inlineKeyboard = devices
+  if (devices.length === 0) {
+    return ctx.reply("No switchable devices found.");
+  }
+
+  // Build inline keyboard (only for online switch/plug devices)
+  const inlineKeyboard = [];
+  devices
     .filter((device) => device.online)
-    .map((device) => {
+    .forEach((device) => {
       const name = device.name || device.deviceid;
-      return [
-        { text: `⚡ ${name} ON`, callback_data: `on_${device.deviceid}` },
-        { text: `💤 ${name} OFF`, callback_data: `off_${device.deviceid}` },
-      ];
+      const p = device.params;
+
+      if (Array.isArray(p.switches) && p.switches.length > 0) {
+        // Multi-channel device: Create row per channel or grouped buttons
+        p.switches.forEach((ch) => {
+          const chNum = ch.outlet + 1;
+          inlineKeyboard.push([
+            { text: `⚡ ${name} (Ch ${chNum}) ON`, callback_data: `on_${device.deviceid}_${ch.outlet}` },
+            { text: `💤 ${name} (Ch ${chNum}) OFF`, callback_data: `off_${device.deviceid}_${ch.outlet}` },
+          ]);
+        });
+      } else {
+        // Single-channel device
+        inlineKeyboard.push([
+          { text: `⚡ ${name} ON`, callback_data: `on_${device.deviceid}` },
+          { text: `💤 ${name} OFF`, callback_data: `off_${device.deviceid}` },
+        ]);
+      }
     });
 
   const deviceList = devices.map(formatDeviceLine).join("\n\n");
 
-  await ctx.replyWithMarkdown(`📱 *Your Devices:*\n\n${deviceList}`, {
+  await ctx.replyWithMarkdown(`📱 *Your Switches & Plugs:*\n\n${deviceList}`, {
     reply_markup: {
       inline_keyboard: inlineKeyboard,
     },
@@ -311,10 +355,14 @@ bot.command('devices', async (ctx) => {
 
 bot.command('status', async (ctx) => {
   sendLog("info", `/status from ${ctx.from.username || ctx.from.id}`);
-  const devices = await fetchDevices();
+  const { devices, error, msg } = await fetchDevices();
   
+  if (error !== 0) {
+    return ctx.replyWithMarkdown(`❌ *eWeLink API Error:* ${msg || "Unknown error"}\n\nPlease check your login status or re-authenticate in the desktop application.`);
+  }
+
   if (devices.length === 0) {
-    return ctx.reply("No devices found.");
+    return ctx.reply("No switchable devices found.");
   }
 
   const statusLines = devices.map(formatDeviceLine).join("\n\n");
@@ -325,7 +373,12 @@ bot.command('energy', async (ctx) => {
   sendLog("info", `/energy from ${ctx.from.username || ctx.from.id}`);
   await ctx.reply("⏳ Fetching energy data...");
 
-  const devices = await fetchDevices();
+  const { devices, error, msg } = await fetchDevices();
+  
+  if (error !== 0) {
+    return ctx.replyWithMarkdown(`❌ *eWeLink API Error:* ${msg || "Unknown error"}\n\nPlease check your login status or re-authenticate in the desktop application.`);
+  }
+
   const energyDevices = devices.filter(d => d.params && (d.params.power !== undefined || d.params.hundredDaysKwhData));
 
   if (energyDevices.length === 0) {
@@ -355,17 +408,26 @@ bot.command('energy', async (ctx) => {
 });
 
 bot.command('on', async (ctx) => {
-  const deviceId = ctx.message.text.split(' ')[1];
-  if (!deviceId) return ctx.replyWithMarkdown("Please specify device ID. Example: `/on 10001abcde`");
+  const parts = ctx.message.text.trim().split(/\s+/);
+  const deviceId = parts[1];
+  const outletArg = parts[2]; // Optional channel (1, 2, 3, 4)
+
+  if (!deviceId) return ctx.replyWithMarkdown("Please specify device ID. Example: `/on 10001abcde` or `/on 10001abcde 1`");
   
-  sendLog("info", `/on ${deviceId} from ${ctx.from.username || ctx.from.id}`);
+  sendLog("info", `/on ${deviceId} ${outletArg || ""} from ${ctx.from.username || ctx.from.id}`);
   await ctx.replyWithMarkdown(`⏳ Turning ON \`${deviceId}\`...`);
 
-  const devices = await fetchDevices();
+  const { devices } = await fetchDevices();
   const device = devices.find(d => d.deviceid === deviceId.trim());
+
   let params = { switch: "on" };
-  if (device && device.params && device.params.switches) {
-    params = { switches: device.params.switches.map(s => ({ switch: "on", outlet: s.outlet })) };
+  if (device && device.params && Array.isArray(device.params.switches)) {
+    if (outletArg !== undefined && !isNaN(parseInt(outletArg))) {
+      const outletIdx = parseInt(outletArg) - 1;
+      params = { switches: device.params.switches.map(s => ({ switch: s.outlet === outletIdx ? "on" : s.switch, outlet: s.outlet })) };
+    } else {
+      params = { switches: device.params.switches.map(s => ({ switch: "on", outlet: s.outlet })) };
+    }
   } else if (device && device.params && (device.params.state !== undefined)) {
     params = { state: "on" };
   }
@@ -379,17 +441,26 @@ bot.command('on', async (ctx) => {
 });
 
 bot.command('off', async (ctx) => {
-  const deviceId = ctx.message.text.split(' ')[1];
-  if (!deviceId) return ctx.replyWithMarkdown("Please specify device ID. Example: `/off 10001abcde`");
+  const parts = ctx.message.text.trim().split(/\s+/);
+  const deviceId = parts[1];
+  const outletArg = parts[2]; // Optional channel (1, 2, 3, 4)
+
+  if (!deviceId) return ctx.replyWithMarkdown("Please specify device ID. Example: `/off 10001abcde` or `/off 10001abcde 1`");
   
-  sendLog("info", `/off ${deviceId} from ${ctx.from.username || ctx.from.id}`);
+  sendLog("info", `/off ${deviceId} ${outletArg || ""} from ${ctx.from.username || ctx.from.id}`);
   await ctx.replyWithMarkdown(`⏳ Turning OFF \`${deviceId}\`...`);
 
-  const devices = await fetchDevices();
+  const { devices } = await fetchDevices();
   const device = devices.find(d => d.deviceid === deviceId.trim());
+
   let params = { switch: "off" };
-  if (device && device.params && device.params.switches) {
-    params = { switches: device.params.switches.map(s => ({ switch: "off", outlet: s.outlet })) };
+  if (device && device.params && Array.isArray(device.params.switches)) {
+    if (outletArg !== undefined && !isNaN(parseInt(outletArg))) {
+      const outletIdx = parseInt(outletArg) - 1;
+      params = { switches: device.params.switches.map(s => ({ switch: s.outlet === outletIdx ? "off" : s.switch, outlet: s.outlet })) };
+    } else {
+      params = { switches: device.params.switches.map(s => ({ switch: "off", outlet: s.outlet })) };
+    }
   } else if (device && device.params && (device.params.state !== undefined)) {
     params = { state: "off" };
   }
@@ -403,16 +474,25 @@ bot.command('off', async (ctx) => {
 });
 
 // --- Callback Queries (Inline Buttons) ---
-bot.action(/^on_(.*)$/, async (ctx) => {
+bot.action(/^on_([^_]+)(?:_(\d+))?$/, async (ctx) => {
   const deviceId = ctx.match[1];
-  const devices = await fetchDevices();
+  const outletStr = ctx.match[2]; // Optional outlet index (0, 1, 2, 3)
+
+  const { devices } = await fetchDevices();
   const device = devices.find(d => d.deviceid === deviceId);
   
   let params = { switch: "on" };
-  if (device && device.params && device.params.switches) {
-    params = {
-      switches: device.params.switches.map(s => ({ switch: "on", outlet: s.outlet }))
-    };
+  if (device && device.params && Array.isArray(device.params.switches)) {
+    if (outletStr !== undefined) {
+      const outletIdx = parseInt(outletStr);
+      params = {
+        switches: device.params.switches.map(s => ({ switch: s.outlet === outletIdx ? "on" : s.switch, outlet: s.outlet }))
+      };
+    } else {
+      params = {
+        switches: device.params.switches.map(s => ({ switch: "on", outlet: s.outlet }))
+      };
+    }
   } else if (device && device.params && (device.params.state !== undefined)) {
     params = { state: "on" };
   }
@@ -421,16 +501,25 @@ bot.action(/^on_(.*)$/, async (ctx) => {
   await ctx.answerCbQuery("Turned ON");
 });
 
-bot.action(/^off_(.*)$/, async (ctx) => {
+bot.action(/^off_([^_]+)(?:_(\d+))?$/, async (ctx) => {
   const deviceId = ctx.match[1];
-  const devices = await fetchDevices();
+  const outletStr = ctx.match[2]; // Optional outlet index (0, 1, 2, 3)
+
+  const { devices } = await fetchDevices();
   const device = devices.find(d => d.deviceid === deviceId);
   
   let params = { switch: "off" };
-  if (device && device.params && device.params.switches) {
-    params = {
-      switches: device.params.switches.map(s => ({ switch: "off", outlet: s.outlet }))
-    };
+  if (device && device.params && Array.isArray(device.params.switches)) {
+    if (outletStr !== undefined) {
+      const outletIdx = parseInt(outletStr);
+      params = {
+        switches: device.params.switches.map(s => ({ switch: s.outlet === outletIdx ? "off" : s.switch, outlet: s.outlet }))
+      };
+    } else {
+      params = {
+        switches: device.params.switches.map(s => ({ switch: "off", outlet: s.outlet }))
+      };
+    }
   } else if (device && device.params && (device.params.state !== undefined)) {
     params = { state: "off" };
   }
