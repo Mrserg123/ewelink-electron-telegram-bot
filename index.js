@@ -118,11 +118,12 @@ async function fetchDevices() {
 
     if (response.error === 0 && response.data && response.data.thingList) {
       const devices = response.data.thingList
+        .filter((item) => item && item.itemType !== 3) // Exclude groups (itemType 3)
         .map((item) => item.itemData)
         .filter((device) => {
-          if (!device || !device.params) return false;
+          if (!device || !device.deviceid || !device.params) return false;
           const p = device.params;
-          // Filter ONLY switchable devices (Single-channel, Multi-channel, or State)
+          // Filter ONLY switchable physical devices (Single-channel, Multi-channel, or State)
           return typeof p.switch !== "undefined" || 
                  (Array.isArray(p.switches) && p.switches.length > 0) || 
                  typeof p.state !== "undefined";
