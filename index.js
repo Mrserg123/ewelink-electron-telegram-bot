@@ -163,13 +163,14 @@ function formatDeviceLine(device, index) {
     const p = device.params;
 
     // Single channel switch / plug
-    if (typeof p.switch !== "undefined") {
-      const power = p.switch === "on" ? "⚡ ON" : "💤 OFF";
+    if (typeof p.switch !== "undefined" || (Array.isArray(p.switches) && p.switches.length === 1)) {
+      const swState = typeof p.switch !== "undefined" ? p.switch : p.switches[0].switch;
+      const power = swState === "on" ? "⚡ ON" : "💤 OFF";
       statusLines.push(`  ${power}`);
     } 
     // Multi-channel switch (2, 3, 4 channels)
-    else if (Array.isArray(p.switches) && p.switches.length > 0) {
-      const channels = p.switches.map((s, chIdx) => {
+    else if (Array.isArray(p.switches) && p.switches.length > 1) {
+      const channels = p.switches.map((s) => {
         const chName = `Ch ${s.outlet + 1}`;
         const chState = s.switch === "on" ? "⚡ ON" : "💤 OFF";
         return `${chName}: ${chState}`;
@@ -280,7 +281,7 @@ bot.command('start', async (ctx) => {
     "📋 *Commands:*",
     "/devices — List all devices",
     "/on `deviceId` [outlet] — Turn on a device (or channel 1..4)",
-    "/off `deviceId` [outlet] — Turn off a device (or channel 1..4)",
+    "/off `deviceId` [outlet] — Turn on/off a device",
     "/status — Quick status of all devices",
     "/energy — Power monitoring report",
     "/help — Show this message",
@@ -295,7 +296,7 @@ bot.command('help', async (ctx) => {
     "",
     "/devices — List all devices with status",
     "/on `deviceId` [outlet] — Turn on a device (or channel 1..4)",
-    "/off `deviceId` [outlet] — Turn off a device (or channel 1..4)",
+    "/off `deviceId` [outlet] — Turn on/off a device",
     "/status — Quick overview of all devices",
     "/energy — Power monitoring report",
     "/help — Show this message",
@@ -311,7 +312,7 @@ bot.command('devices', async (ctx) => {
   const { devices, error, msg } = await fetchDevices();
 
   if (error !== 0) {
-    return ctx.replyWithMarkdown(`❌ *eWeLink API Error:* ${msg || "Unknown error"}\n\nPlease check your login status or re-authenticate in the desktop application.`);
+    return ctx.replyWithMarkdown(`❌ *eWeLink API Error:* ${msg || "Unknown error"}\n\Please check your login status or re-authenticate in the desktop application.`);
   }
 
   if (devices.length === 0) {
@@ -326,8 +327,8 @@ bot.command('devices', async (ctx) => {
       const name = device.name || device.deviceid;
       const p = device.params;
 
-      if (Array.isArray(p.switches) && p.switches.length > 0) {
-        // Multi-channel device: Create row per channel or grouped buttons
+      if (Array.isArray(p.switches) && p.switches.length > 1) {
+        // Multi-channel device (2+ channels): Create row per channel
         p.switches.forEach((ch) => {
           const chNum = ch.outlet + 1;
           inlineKeyboard.push([
@@ -336,7 +337,7 @@ bot.command('devices', async (ctx) => {
           ]);
         });
       } else {
-        // Single-channel device
+        // Single-channel device (or 1-element switches array)
         inlineKeyboard.push([
           { text: `⚡ ${name} ON`, callback_data: `on_${device.deviceid}` },
           { text: `💤 ${name} OFF`, callback_data: `off_${device.deviceid}` },
