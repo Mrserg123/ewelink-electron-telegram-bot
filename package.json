@@ -1,6 +1,6 @@
 {
   "name": "ewelink-telegram-bot",
-  "version": "1.0.1",
+  "version": "1.0.19",
   "private": true,
   "description": "eWeLink Telegram Bot Template",
   "main": "index.js",
