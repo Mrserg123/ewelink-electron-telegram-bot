@@ -193,9 +193,11 @@ function formatDeviceLine(device, index) {
       statusLines.push(`  ${channels.join(" | ")}`);
     } 
 
-    // Include power W if present
+    // Include power W if present (show 0 when device is OFF — API caches stale values)
     if (typeof p.power !== "undefined") {
-      statusLines.push(`  🔌 Power: ${(parseFloat(p.power) / 100).toFixed(1)}W`);
+      const isOn = p.switch === "on" || (Array.isArray(p.switches) && p.switches.some(s => s.switch === "on"));
+      const displayPower = isOn ? (parseFloat(p.power) / 100).toFixed(1) : "0.0";
+      statusLines.push(`  🔌 Power: ${displayPower}W`);
     }
   }
 
@@ -400,15 +402,24 @@ bot.command('energy', async (ctx) => {
   report += `💰 *Price:* ${botKwhPrice} ${botCurrency} per kWh\n\n`;
   for (const device of energyDevices) {
     const name = device.name || device.deviceid;
-    const power = device.params.power ? (parseFloat(device.params.power) / 100).toFixed(2) + " W" : "N/A";
+    // Check relay state — API caches stale power/current values when device is OFF
+    const isOn = device.params.switch === "on" || 
+      (Array.isArray(device.params.switches) && device.params.switches.some(s => s.switch === "on"));
+    const statusEmoji = isOn ? "⚡" : "💤";
+
+    const power = device.params.power !== undefined
+      ? (isOn ? (parseFloat(device.params.power) / 100).toFixed(2) : "0.00") + " W"
+      : "N/A";
     const voltage = device.params.voltage ? (parseFloat(device.params.voltage) / 100).toFixed(2) + " V" : "N/A";
-    const current = device.params.current ? (parseFloat(device.params.current) / 100).toFixed(2) + " A" : "N/A";
+    const current = device.params.current !== undefined
+      ? (isOn ? (parseFloat(device.params.current) / 100).toFixed(2) : "0.00") + " A"
+      : "N/A";
     
     const { todayKwh, monthTotalKwh } = getPowerHistoryKwh(device.params);
     const todayCost = (todayKwh * botKwhPrice).toFixed(2);
     const monthCost = (monthTotalKwh * botKwhPrice).toFixed(2);
     
-    report += `⚡ *${name}*\n`;
+    report += `${statusEmoji} *${name}* ${isOn ? "(ON)" : "(OFF)"}\n`;
     report += `Power: ${power}\n`;
     report += `Voltage: ${voltage} | Current: ${current}\n`;
     report += `Today: ${todayKwh} kWh (≈ ${todayCost} ${botCurrency})\n`;
