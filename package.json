@@ -5,7 +5,8 @@
   "description": "eWeLink Telegram Bot Template",
   "main": "index.js",
   "scripts": {
-    "build": "ncc build index.js -o dist -m"
+    "build": "ncc build index.js -o dist -m",
+    "test": "npm run build && node --test"
   },
   "devDependencies": {
     "@vercel/ncc": "^0.38.1"
